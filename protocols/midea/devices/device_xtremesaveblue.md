@@ -218,13 +218,14 @@ basic 0xC0 status field.
 | Feature | 0x40 body/bit | Confirmed in 0xC0 | Sessions |
 |---------|--------------|-------------------|----------|
 | Turbo | body[8] bit5 | Yes — body[8]=`0x20` | 11, 12 |
-| Follow Me | body[8] bit7 | Yes — body[8]=`0x80` | 1 |
+| Follow Me | body[8] bit7 | Yes on SETs that keep the mode (9 of 9); a SET that changed the mode was answered with bit 7 = 0 (Session 1, 39.82 s) | 1, 10 |
 | Eco mode | body[9] bit4 | Not reflected in 0xC0 body[9] | 1, 8, 10, 11, 12 |
 
 Eco mode was included in nearly all 0x40 commands across all active sessions
 (body[9]=`0x10`) but body[9]=`0x00` in all corresponding 0xC0 responses —
-the device does not reflect eco state in the basic status frame. Turbo and
-Follow Me are correctly mirrored.
+the device does not reflect eco state in the basic status frame. Turbo is
+mirrored; Follow Me is mirrored except directly after a mode change (see
+`analysis_follow_me_serial.md` §4.5).
 
 Swing bits (body[7] bits[3:0]) were not set in any 0x40 command across all
 sessions — UD and LR swing not exercised.

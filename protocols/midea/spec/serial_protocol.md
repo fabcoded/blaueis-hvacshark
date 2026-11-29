@@ -240,10 +240,10 @@ Captured frame (R/T bus, Session 7, Follow Me active at 24°C):
                   ^^ body[5]=0x62 → (98-50)/2 = 24.0°C
 ```
 
-This variant is sent by the busadapter (busadapter → display) once per R/T
-polling cycle while Follow Me is active. It stops during idle periods when
-Follow Me is off but reappears briefly during operator actions (stale
-temperature). See `analysis_follow_me_serial.md` §5 for full evidence.
+This variant is sent by the busadapter (busadapter → display) as a pair after
+nearly every 0x40 Set that carries the Follow Me flag, and otherwise only
+occasionally; it is not sent while the flag is cleared. See
+`analysis_follow_me_serial.md` §3.5 and §5 for full evidence.
 
 #### 3.1.2 Capability page query (body[1]=sub-cmd 0x81, body[2]=variant 0x01, body[3]=pageID) → Response: §4.2 (0xC1 group pages)
 
@@ -474,13 +474,16 @@ Follow Me uses **two separate commands** working together:
 
 | Step | Command | Field | Type | Section |
 |------|---------|-------|------|---------|
-| 1. Enable | **0x40 Set** (§3.2) | body[8] bit 7 = 1 | write | §3.2 body[8] |
+| 1. Flag | **0x40 Set** (§3.2) | body[8] bit 7 = 1 | write | §3.2 body[8] |
 | 2. Temperature | **0x41 optCommand=0x01** (§3.1.4.6) | body[5] = T*2+50 | write | §3.1.4.6 |
 | Readback | **0xC0 Response** (§4.1) | body[8] bit 7, body[11] = T1 | response | §4.1 |
 
 The enable flag is part of the 0x40 Set command (§3.2), not the 0x41 request.
 The temperature write is an 0x41 optCommand (§3.1.4.6). They are sent as
 separate frames — see `analysis_follow_me_serial.md` for the full lifecycle.
+On the R/T bus the adapter board sends both; the 0xC0 reports Follow Me active
+only after the temperature frame (analysis §4.5). Whether a unit needs the
+flag at all is not settled by our captures.
 
 For the three body-sensing feature types (Follow Me vs localBodySense vs
 wisdomEye), see §3.2 body[8]/body[9] field notes.
@@ -2705,7 +2708,7 @@ Consolidated list of unresolved items from throughout this document:
 | OQ-14 | Group 0 byte order (16-bit BE vs LE) | §3.1.2 | Unknown | Group 0 uses 16-bit BE for days; Group 5 uses 16-bit LE — inconsistency needs verification |
 | OQ-15 | Old B5 fixed-format field details | §3.4.2 | Hypothesis | Cursor-based field map from single source; not verified |
 | OQ-16 | Follow Me body[8] bit 7 — Lua vs community protocol research | §3.1.4.7 | **Confirmed** | Own R/T captures (Sessions 3–8) confirm body[8] bit 7 = Follow Me (bodySense). community protocol research is correct. See `analysis_follow_me_serial.md` §8 |
-| OQ-17 | localBodySense — occupancy sensor | §3.1.4.7 | **Hypothesis** | community protocol research: body[9] bit 7 = localBodySense (built-in occupancy sensor). Source confirmed in reference code response parser. Own captures: always 0x00 (test unit has no occupancy sensor). Previously mislabeled as ECO in §4.1 — corrected |
+| OQ-17 | localBodySense — occupancy sensor | §3.1.4.7 | **Hypothesis** | body[9] bit 7 = localBodySense (built-in occupancy sensor), not observed. Own captures: always 0x00 (test unit has no occupancy sensor). Previously mislabeled as ECO in §4.1 — corrected |
 | OQ-18 | 0xA0 alternative temp encoding | §5.3 | Hypothesis | community protocol research: alternative temp formula `((body[1] & 0x3E) >> 1) + 12` with half-degree in bit 6. Trigger: dataType=0x05, body[0]=0xA0. Not verified on hardware |
 | OQ-19 | 20 new MSG_TYPEs unverified | §2.1 | Consistent | Firmware-verified but not captured on own hardware |
 | OQ-20 | Some Python implementations: no A1 heartbeat | — | Gap | A1 (0xA1) heartbeat frames not handled by every community library |

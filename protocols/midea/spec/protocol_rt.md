@@ -20,9 +20,13 @@ For UART transport framing, see [protocol_uart.md](protocol_uart.md).
 | Connector      | CN1 on display board                                           | Confirmed   |
 | Wire           | Dedicated R/T pin (separate from CN1 grey/blue UART wires)    | Confirmed   |
 | Bridge         | Display-side single-ended wire -> converter PCB -> HA/HB differential bus toward mainboard | Observed |
-| Baud rate      | Unknown — consistent with 9600 bps but not directly measured  | Unknown     |
+| Baud rate      | 2400 bps — R/T frames in Sessions 1 and 3–15 decode checksum-valid at 2400 8N1 (decoder byte duration 3.958 ms = 9.5 bit times, start bit through mid-stop bit); the CN3 UART in the same captures decodes at 9600 bps (0.989 ms) | Confirmed   |
 | Data format    | 8N1 (assumed, same as UART)                                    | Hypothesis  |
 | Voltage        | Not measured                                                   | Unknown     |
+
+The R/T pin takes one adapter board at a time: MFB-X (HA/HB wall controllers) or
+MFB-C (XYE wall controllers). The two are the same PCB with partly different
+components. All R/T captures in this document were taken with the MFB-X.
 
 The label "R/T" (Receive/Transmit) indicates the pin is shared for both directions.
 Direction is distinguished at the protocol level by the start byte (`0xAA` vs `0x55`),
@@ -183,8 +187,6 @@ Requests are 0xAA frames (bus adapter → display), responses are 0x55 frames
 
 ## 7. Open Questions
 
-- **Baud rate**: not directly measured. Consistent with 9600 bps by timing, but
-  unconfirmed. Requires a direct baud-rate measurement on the wire.
 - **HA/HB differential layer**: the converter PCB between CN1 and the mainboard
   was not captured. The physical characteristics of the HA/HB side (voltage swing,
   termination, bus arbitration) are unknown.

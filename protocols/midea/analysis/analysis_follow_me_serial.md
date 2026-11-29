@@ -2,8 +2,10 @@
 
 > **Source Status — Own Hardware Observations**
 > Based on logic analyzer captures from the `blaueis-hvacshark-traces` repository
-> (Midea-XtremeSaveBlue-logicanalyzer Sessions 3–9). All findings verified
+> (Midea-XtremeSaveBlue-logicanalyzer Sessions 1–15). All findings verified
 > with tshark + blaueis-hvacshark Lua dissector against CRC-valid frames only.
+> The frame counts and timings in §3.5, §4.4 and §4.5 come from a byte-level
+> re-parse of the R/T channel in the session CSV exports.
 
 ## 1. Summary
 
@@ -13,8 +15,10 @@ Follow Me on the R/T serial bus uses **two separate frames** from the busadapter
 1. **R/T 0x40 Set** (busadapter → display): carries the Follow Me **enable flag**
    in `body[8] bit 7` (bodySense). Event-driven — only sent on operator actions.
 2. **R/T 0x41 Query** (busadapter → display): carries the Follow Me
-   **temperature** in `body[4]=0x01, body[5]=T*2+50`. Sent continuously (~every
-   5.5s) while Follow Me is active.
+   **temperature** in `body[4]=0x01, body[5]=T*2+50`. Sent as a pair after
+   nearly every 0x40 Set that carries the flag and otherwise only occasionally; the regular ~5.5 s
+   status poll in between is the plain query (`body[4]=0x00`), and Follow Me
+   stays active across it (§3.5).
 
 The display board reflects both back to the busadapter in R/T 0xC0 responses
 (display → busadapter, ~every 5.5s): `body[8] bit 7` = Follow Me active flag,
@@ -53,6 +57,14 @@ analysis:
 - **busadapter → display** (0xAA): `0x40 Set Status` — carries `body[8] bit 7` (FM enable flag) and the user setpoint
 - **display → busadapter** (0x55): `0xC0 Status Response` — carries `body[8] bit 7` (FM readback) and `body[11]` (indoor temperature T1 = FM sensor when active)
 
+The busadapter in these captures is the MFB-X board with a KJR-120M wall
+controller on the HA/HB bus. The MFB-C board for XYE controllers (KJR-120X) is
+the same PCB with partly different components; only one of the two can be
+connected to the R/T pin at a time. The R/T side was captured with the MFB-X
+only. Where this document says "XYE C6", the frame was recorded on the HA/HB
+bus, which carries the XYE command set in a different encoding
+(`protocol_xye.md` §3).
+
 ---
 
 ## 3. R/T Bus Polling Cycle and Frame Sequence
@@ -80,8 +92,9 @@ The 0xC0 Status Response (display → busadapter) appears **once per cycle** (~e
 - `body[8] bit 7` = Follow Me active flag (mirrors current FM state)
 - `body[11]` = Indoor temperature T1 (FM sensor when FM=ON, own thermistor when FM=OFF)
 
-**This cycle is identical regardless of FM state.** The only difference is the
-_values_ in the 0xC0 response, not the frame sequence.
+The cycle has the same slots regardless of FM state. While Follow Me is
+active, some of the status queries carry the temperature and are sent as a
+pair (§3.5); otherwise only the _values_ in the 0xC0 response differ.
 
 ### 3.2 Event-driven R/T 0x40 Set injection (FM enable/disable)
 
@@ -103,8 +116,9 @@ sent** — the FM enable flag (`body[8]=0x80`) is **not continuously reinforced*
 
 Session 7 timing confirms:
 - **FM-ON, operator active** (t=29-44s): R/T 0x40 every ~2.5s (one per setpoint step)
-- **FM-ON, operator idle** (t=45-174s): **zero** R/T 0x40 frames in 129 seconds
-- **FM-OFF, operator idle** (t=475-755s): **zero** R/T 0x40 frames in 280 seconds
+- **FM-ON, operator idle** (t=67.3-174.9s): **zero** R/T 0x40 frames in 108 seconds
+- **FM-OFF, operator idle** (t=469.1-516.0s): **zero** R/T 0x40 frames in 47 seconds
+- **FM-ON, operator idle** (t=663.0-755.9s): **zero** R/T 0x40 frames in 93 seconds
 - **FM-OFF, operator active** (t=755-762s): R/T 0x40 appears with each button press
 
 ### 3.3 Continuous R/T 0xC0 temperature reporting
@@ -139,15 +153,15 @@ room controller  →[XYE C6]→  busadapter  →[R/T]→  display  →[internal]
    controller's sensor as its control reference.
 
 When Follow Me is disabled, the override is removed and T1 in R/T 0xC0
-`body[11]` switches back to the mainboard's own thermistor reading (e.g., 15°C
-in Session 5, 21°C in Session 7) within one R/T cycle.
+`body[11]` switches back to the mainboard's own thermistor reading (e.g., 21.5°C
+in Session 7) in the direct reply or the next 0xC0 (§4.4).
 
 **Summary of the two R/T Follow Me mechanisms:**
 - **R/T 0x40 Set** (busadapter → display): carries the Follow Me **flag** in
   `body[8] bit 7` — event-driven, sent once per operator action
 - **R/T 0x41 query** (busadapter → display): carries the Follow Me
-  **temperature** in `body[4]=0x01, body[5]=T*2+50` — sent continuously
-  (~every 5.5s) while Follow Me is active
+  **temperature** in `body[4]=0x01, body[5]=T*2+50` — sent as a pair after
+  nearly every 0x40 Set that carries the flag and otherwise only occasionally (§3.5)
 
 ### 3.4 Cross-bus synchronization of temperature updates
 
@@ -182,6 +196,53 @@ The R/T 0x41 is the first frame to carry the new temperature after the XYE C6
 delivers it. The display board then reflects it in its next R/T 0xC0 response.
 The XYE C0 polling response updates independently and happened to be slower in
 this case. There is no synchronization mechanism between buses.
+
+### 3.5 When the temperature frame is sent
+
+The status query `41 81 00 FF` goes out once per ~5.5 s cycle, but only some
+of those queries carry the Follow Me temperature (`body[4]=0x01`). Counts for
+Sessions 3, 4, 5, 7, 10 and 12, R/T channel:
+
+| Session | 0x40 Sets | Status queries | of which FM temperature | FM temperature within 3 s after a Set |
+|---------|-----------|----------------|-------------------------|----------------------------------------|
+| 3  | 3  | 10  | 6  | 6  |
+| 4  | 9  | 37  | 16 | 16 |
+| 5  | 4  | 24  | 10 | 8  |
+| 7  | 61 | 232 | 96 | 90 |
+| 10 | 8  | 139 | 10 | 6  |
+| 12 | 4  | 123 | 2  | 2  |
+
+The 140 temperature frames form 70 pairs, the two frames of a pair 1.16 s
+apart. The display board answers only the second frame of each pair with a
+0xC0; the first frame is unanswered in all 70 pairs, so the second frame may
+be a retry. 64 pairs start 0.45 or 0.9 s after a 0x40 Set. Of the 71 Sets that carry
+the flag, 64 get their own pair, 4 get none (Session 7: 13.95, 44.28, 453.62,
+468.15 s), and for 3 the next pair belongs to a later Set. None of the 18 Sets
+with the flag cleared is followed by a pair. The other 6 pairs each follow a
+C6 UPDATE from the wall controller within 0.4 s, about every 3 min. Every pair
+lies within 2.4 s after a C6 START or UPDATE, and the four flagged Sets
+without a pair had no new C6, so the pair is probably the relay of each
+controller report, slotted after the Set that the same button press produced.
+**[Hypothesis]** While the 0xC0 response kept reporting Follow Me active, the gaps
+between temperature frames reached 77 s and 83 s in Session 7 and 143 s in
+Session 10; the plain status queries sent in between did not end Follow Me.
+**[Confirmed]**
+
+No temperature frame was sent while the most recent 0x40 Set had the Follow Me
+flag cleared (all six sessions).
+
+Sessions 1 and 6 contain a further 4 and 2 temperature frames on R/T (146 in
+Sessions 1–15); they are not part of the counts above. Session 1 also has one
+0xC0 (t=44.93 s) in which bit 7 goes from 1 to 0 and `body[11]` from 25.0 to
+24.0 C without an R/T 0x40 Set. It is the first R/T status after a 0x40 Set
+that the Wi-Fi stick sent on CN3 at 39.82 s. That Set changed the mode from
+heat to auto with `body[8]` bit 7 = 1; its CN3 reply at 39.92 s already had
+bit 7 = 0 with `body[11]` still at 25.0 C. No temperature frame followed until
+the R/T Set at 56.18 s, and the stick's next Set (46.09 s) went out with bit 7
+= 0. Session 13 shows the same at 24.45 s after a mode change by IR remote
+(bit 7 1→0, `body[11]` 24.0→21.0 C, no Set and no temperature frame in that
+session). Both fit §4.5: after a mode change Follow Me ends unless a
+temperature frame follows. **[Hypothesis]**
 
 ---
 
@@ -240,7 +301,7 @@ The temperature field in the 0x40 Set (`body[2]` bits[3:0] + bit[4]) encodes the
 
 | Time | FM | Set Temp | FM Sensor | Mode |
 |------|-----|----------|-----------|------|
-| 3.91s | YES | 22.0 C | 24 C | Heat |
+| 3.91s | YES | 22.0 C | 23 C | Heat |
 | 6.42s | YES | 20.0 C | 24 C | Heat |
 | 8.93s | YES | 18.0 C | 24 C | Heat |
 | 11.44s | YES | 16.0 C | 24 C | Heat |
@@ -264,11 +325,11 @@ own sensor.
 |----------|---------------|----------|-------------|--------|
 | 465.67 | 0x80 (FM=YES) | 0x62 | 24.0 C | KJR-120M wall controller sensor |
 | 468.35 | 0x00 (FM=NO)  | 0x62 | 24.0 C | transitional (not yet switched) |
-| 469.25 | 0x00 (FM=NO)  | 0x5C | 21.0 C | indoor unit's own thermistor |
-| 469.70+ | 0x00 (FM=NO) | 0x5C | 21.0 C | indoor unit's own thermistor |
+| 469.25 | 0x00 (FM=NO)  | 0x5D | 21.5 C | indoor unit's own thermistor |
+| 469.70+ | 0x00 (FM=NO) | 0x5D | 21.5 C | indoor unit's own thermistor |
 
 The temperature source switch happens within **one R/T polling cycle** (~1s)
-after the FM flag clears. The 3 C drop (24 → 21 C) is consistent with the
+after the FM flag clears. The 2.5 C drop (24 → 21.5 C) is consistent with the
 KJR-120M reading the room near the controller (warmer area) while the indoor
 unit's thermistor reads a lower ambient.
 
@@ -294,6 +355,50 @@ Me source, not the unit's local sensor.
 | body[8] bit 7 | body[11] | Indoor Temp | Source |
 |---------------|----------|-------------|--------|
 | 0x00 (FM=NO) throughout | varies | 27.0 C | indoor unit's own thermistor |
+
+**Disable latency — every 0x40 Set that cleared the flag while Follow Me was active (Sessions 3, 4, 5, 7, 10, 12):**
+
+| Session | 0x40 Set, body[8] bit 7 = 0 | First 0xC0 with own thermistor | body[11] before → after |
+|---------|-----------------------------|--------------------------------|-------------------------|
+| 7  | 175.81 s | 176.01 s | 24.0 → 28.5 C |
+| 7  | 469.05 s | 469.25 s | 24.0 → 21.5 C |
+| 7  | 518.58 s | 519.68 s | 24.0 → 21.0 C |
+| 7  | 755.89 s | 756.53 s | 24.0 → 20.5 C |
+| 10 | 347.37 s | 353.49 s at the latest | 24.0 → 24.5 C |
+| 10 | 367.28 s | 367.92 s | 24.0 → 24.5 C |
+
+The first 0xC0 after the Set (0.2 s later) can still carry the Follow Me value;
+the one after it carries the thermistor value. In five of six cases the switch
+is complete within 1.1 s. In the first Session 10 case the two values are only
+0.5 C apart, and the table lists the first response that differs. **[Confirmed]**
+
+### 4.5 0xC0 directly after a Set can report bit 7 = 0
+
+In 12 cases a 0x40 Set had `body[8] bit 7 = 1`, and the 0xC0 response that
+followed it 0.2 s later had `body[8] bit 7 = 0`:
+
+| Situation | Cases | 0xC0 bit 7 directly after |
+|-----------|-------|---------------------------|
+| Set changes the operating mode (`body[2]` bits 7:5), Follow Me active before | 6 (Session 7: 174.91, 178.77, 468.15, 597.34, 599.85, 602.36 s) | 0 in all 6 |
+| Set changes the mode and is the first with the flag after a Set without it | 3 (Session 7: 176.26, 516.07, 584.04 s) | 0 in all 3 |
+| Set keeps the mode and is the first with the flag after a Set without it | 3 (Session 4: 40.01 s; Session 10: 354.19 s; Session 12: 627.56 s) | 0 in all 3 |
+| Set keeps the mode, Follow Me active before (setpoint, fan and similar) | 59 (Sessions 3, 4, 5, 7, 10) | 1 in all 59 |
+
+In 10 of the 12 bit-7-=-0 cases the two temperature frames followed within
+3 s, and the next 0xC0 (about 2 s after the Set) reported bit 7 = 1. In
+the other two (174.91 and 468.15 s) the next Set cleared the flag instead.
+Where Follow Me had been active before the Set, `body[11]` kept the Follow Me
+value in the bit-7-=-0 response.
+
+Reading: the 0xC0 bit 7 turns on only in a reply to a temperature frame. The
+bit-7-=-0 response is always the direct reply to the Set, 0.2 s after it, and
+the temperature pair starts 0.45 to 0.9 s after the Set, so the captures do
+not show whether the flag alone would turn the bit on after more than 0.2 s.
+Of the six mode-change cases with Follow Me active, two (174.91 and 468.15 s)
+coincide with a C6 STOP on the controller bus (§6.2); four have no other
+explanation. One further case is on CN3: the Wi-Fi stick's mode-change Set
+in Session 1 (39.82 s, §3.5) was answered with bit 7 = 0 as well.
+**[Hypothesis]**
 
 ---
 
@@ -336,21 +441,24 @@ bus in any session. All R/T 0x41 frames use `body[1]=0x81`.
 |---------|----------------|----------------------|---------|-------------|----------|
 | 4 | ON (13°C) | 16 frames | 0x4C | 13°C | 13°C |
 | 5 | ON (11→10°C) | 10 frames | 0x48→0x46 | 11→10°C | 11→10°C |
-| 7 | ON then OFF (24°C) | 96 frames (ON) + 22 frames (OFF, stale) | 0x62 | 24°C | 24°C |
+| 7 | ON, with several OFF/ON toggles (24°C) | 96 frames | 0x62 | 24°C | 24°C |
 | 8 | OFF (never active) | **0 frames** | — | — | correct |
 
 Session 8 (Follow Me never active) has zero `body[4]=0x01` frames — confirming
-this variant only appears when Follow Me is or was active. Session 7 continues
-sending `body[4]=0x01` after Follow Me disable (during operator actions that
-trigger XYE C6 STOP), carrying the stale 24°C value.
+this variant only appears when Follow Me is active. All 96 frames in Session 7
+follow a 0x40 Set that carried the flag; none was sent after a Set that cleared
+it (§3.5). An earlier version of this document counted 22 "stale" frames after
+the disable; the byte-level re-parse does not reproduce them.
 
 ### 5.4 Wi-Fi UART — no active Follow Me temperature observed
 
-The Wi-Fi UART bus (Sessions 4, 5, 8) only contained heartbeat frames
-(0xA0–0xA6) — no 0x41 queries of any format. The 0xA0 heartbeat ACK shows
-`Indoor Temp = -25°C (raw=0)` — uninitialized. The Wi-Fi dongle was connected
-but not actively polling in these sessions, so the UART Follow Me temperature
-path could not be tested.
+No capture session (1–15) contains a Follow Me temperature frame
+(`body[4]=0x01`) on the CN3 UART. The dongle does send ordinary 0x41 queries
+there in Sessions 1, 8, 10, 11 and 12 (status `41 81 00 FF 00`, group pages
+`41 21 01 44/45`, display toggle `41 61 00 FF 02`). Follow Me was driven from
+the wall controller in every session, so no temperature frame was sent on
+CN3. The stick's own 0x40 Sets there carry bit 7 as last reported in the
+status (Sessions 1 and 10); §3.5 describes the one CN3 mode change.
 
 ---
 
@@ -387,7 +495,7 @@ cycle, independent of XYE. Frame-level timing analysis from Session 7:
 t=465.67  R/T  display→busadapter  0xC0  FM=YES  (last FM-active response)
 t=468.15  R/T  busadapter→display  0x40  FM=YES  (Set in-flight — busadapter hasn't processed XYE C6 STOP yet)
 t=468.20  XYE  C6 M→S        STOP          (KJR-120M sends C6 STOP on XYE bus)
-t=468.22  XYE  C6 S→M        response      (indoor unit acknowledges STOP)
+t=468.22  XYE  C6 S→M        response      (adapter board acknowledges STOP)
 t=468.35  R/T  display→busadapter  0xC0  FM=NO   (display responds FM=NO — 0.15s after C6 STOP)
 t=469.05  R/T  busadapter→display  0x40  FM=NO   (busadapter sends updated FM=NO — 0.85s after XYE C6 STOP)
 t=469.25  R/T  display→busadapter  0xC0  FM=NO   (confirmed, stays NO from here)
@@ -395,10 +503,10 @@ t=469.25  R/T  display→busadapter  0xC0  FM=NO   (confirmed, stays NO from her
 
 **Key observations:**
 - The R/T 0x40 (busadapter → display) at t=468.15 was already in-flight when the XYE C6 STOP arrived at t=468.20 — it still carries FM=YES (stale state)
-- The R/T 0xC0 (display → busadapter) at t=468.35 already shows FM=NO, only 0.15s after the XYE C6 STOP — the display board processed the XYE state change faster than the busadapter's next R/T 0x40
+- The R/T 0xC0 (display → busadapter) at t=468.35 shows FM=NO 0.15s after the XYE C6 STOP. It is the direct reply to the mode-change Set at t=468.15; such replies carry bit 7 = 0 (§4.5, and the note at the end of this section)
 - The busadapter updates its R/T 0x40 Set to FM=NO at t=469.05, 0.85s after the XYE C6 STOP
 - **Typical relay delay: 0.8–0.9s** (one R/T polling cycle)
-- **In-flight R/T frames carry stale state** — a R/T 0x40 Set sent before a XYE C6 event will reflect the previous state
+- A R/T 0x40 Set sent before a XYE C6 event reflects the previous state (the Set at t=468.15 precedes the C6 STOP)
 
 **Brief FM toggle (Session 7, t=175s):**
 
@@ -410,15 +518,23 @@ t=175.81  R/T  busadapter→display  0x40  FM=NO   (busadapter relays FM=NO, 0.8
 t=176.01  R/T  display→busadapter  0xC0  FM=NO
 t=176.17  XYE  C6 M→S        START         (re-enabled 1.2s later)
 t=176.26  R/T  busadapter→display  0x40  FM=YES  (busadapter relays FM=YES, 0.09s later — fast!)
-t=176.46  R/T  display→busadapter  0xC0  FM=NO   (response still NO — one cycle latency)
+t=176.46  R/T  display→busadapter  0xC0  FM=NO   (direct reply to the Set: bit 7 = 0, §4.5)
 t=177.37  XYE  C6 M→S        START         (reinforcement)
-t=178.52  R/T  display→busadapter  0xC0  FM=YES  (finally confirmed, 2.3s after first START)
+t=178.52  R/T  display→busadapter  0xC0  FM=YES  (reply to the second temperature frame, 2.3s after first START)
 ```
 
 This shows the asymmetric timing: the busadapter can relay a XYE C6 START into a
-R/T 0x40 very quickly (0.09s) if the R/T cycle happens to align, but the
-display board's R/T 0xC0 response takes an additional R/T cycle to reflect
-the new FM state.
+R/T 0x40 very quickly (0.09s) if the R/T cycle happens to align. The 0xC0
+reports Follow Me active only in the reply to the second temperature frame
+(§4.5), about 2 s after the Set.
+
+**Note on the "FM=NO before the Set" responses.** The 0x40 Sets at t=468.15
+and t=174.91 both change the operating mode. All nine mode-change Sets in
+Session 7 are answered with bit 7 = 0 (§4.5); four of them have no C6 STOP or
+first-enable nearby. The 0xC0 at t=468.35 and t=175.11 can therefore be
+explained by the mode change, without the display board having seen the XYE
+event. The display board has no XYE connection in the topology of §2.
+**[Hypothesis]**
 
 ---
 
@@ -430,15 +546,16 @@ the new FM state.
 2. **XYE:** KJR-120M sends C6 to the busadapter with byte[10]=0x46 (START), byte[11]=room temp in direct Celsius
 3. **XYE:** Busadapter receives XYE C6, sets its internal FM flag, stores the room temperature
 4. **R/T:** Busadapter sends the next R/T 0x40 Set (busadapter → display) with `body[8] bit 7 = 1` (0x80) — FM enabled
-5. **R/T:** Display board responds with 0xC0 (display → busadapter) — `body[8] bit 7 = 1` (FM active) and `body[11]` = FM sensor temperature (encoded as `T * 2 + 50`)
+5. **R/T:** Display board responds with 0xC0 (display → busadapter) — `body[8] bit 7` is still 0 in this direct reply (§4.5)
+6. **R/T:** Busadapter sends the 0x41 temperature pair (`body[4]=0x01, body[5]=T*2+50`); the reply to the second frame has `body[8] bit 7 = 1` (FM active) and `body[11]` = FM sensor temperature
 
 ### 7.2 Steady state
 
 - **R/T:** The 0x40 Set (busadapter → display) with `body[8]=0x80` is **not continuously
   repeated**. It only appears when the operator changes a setting (mode/fan/setpoint).
   Between actions: zero R/T 0x40 frames.
-- **R/T:** The display board retains the FM state internally after receiving the
-  initial R/T 0x40 Set — it does not need periodic reminders from the busadapter.
+- **R/T:** The display board retains the FM state internally once it is active
+  (after the temperature frames, §4.5) — it does not need the 0x40 repeated.
 - **R/T:** The 0xC0 Status Response (display → busadapter) **is** continuous (~every 5.5s,
   part of the idle R/T polling cycle). It always carries the current FM flag in
   `body[8] bit 7` and the FM sensor temperature in `body[11]`.
@@ -448,6 +565,11 @@ the new FM state.
   updated temperature in the next R/T 0x41 query (busadapter → display) with
   `body[4]=0x01, body[5]=T*2+50`. The display board then reflects it in the
   next R/T 0xC0 response (display → busadapter) in `body[11]`.
+- **R/T:** Between those events the status query is the plain one
+  (`body[4]=0x00`). The display board keeps the last Follow Me temperature and
+  keeps reporting Follow Me active; gaps of up to 143 s without a temperature
+  frame were observed (§3.5). How long it would hold the value without any
+  refresh was not captured.
 
 ### 7.3 Deactivation (STOP)
 
@@ -455,35 +577,32 @@ the new FM state.
 2. **XYE:** KJR-120M sends C6 to the busadapter with byte[10]=0x44 (STOP)
 3. **XYE:** Busadapter receives XYE C6, clears its internal FM flag
 4. **R/T:** Busadapter sends the next R/T 0x40 Set (busadapter → display) with `body[8] bit 7 = 0` (0x00) — FM disabled
-5. **R/T:** Display board responds with 0xC0 (display → busadapter) — `body[8] bit 7 = 0` (FM inactive) and `body[11]` switches from the FM sensor temperature to the unit's own thermistor
+5. **R/T:** Display board responds with 0xC0 (display → busadapter) — `body[8] bit 7 = 0` (FM inactive); `body[11]` switches to the unit's own thermistor in this or the next 0xC0 (§4.4)
 6. **R/T:** The T1 source switch in `body[11]` of the 0xC0 response (display → busadapter) happens within one R/T polling cycle (~1s)
 
 ---
 
 ## 8. Open Question Updates
 
-### OQ-16: Follow Me body[8] bit 7 — Lua vs community protocol research (Disputed → Confirmed)
+### OQ-16: Follow Me at body[8] bit 7 of the 0x40 Set (Open → Confirmed)
 
-community protocol research places Follow
-Me (`bodySense`) at body[8] bit 7 of the 0x40 Set command. The Lua SET command
-decoder has `strongWind/comfortableSleep/power_saving` at body[8] instead.
+The position of the Follow Me flag (`bodySense`) in the 0x40 Set command was
+open; body[8] bit 7 was the candidate.
 
 **Own hardware captures confirm body[8] bit 7 = Follow Me**:
 - Session 7: R/T 0x40 body[8] transitions from 0x80 (FM=YES) to 0x00 (FM=NO)
   in exact correlation with XYE C6 STOP events
-- Sessions 3-6: R/T 0x40 body[8]=0x80 consistently throughout all FM-active captures
+- Sessions 3-5: R/T 0x40 body[8]=0x80 consistently throughout all FM-active captures
 - Session 8: R/T 0x40 body[8]=0x00 consistently when Follow Me is disabled
 - Both R/T 0x40 Set (busadapter → display) and R/T 0xC0 Response (display →
   busadapter) show the same bit
 
-**Resolution**: community protocol research is correct. The Lua SET
-dissector's body[8] interpretation appears to apply to a different device type
-or firmware variant. On the tested Midea XtremeSave Blue, body[8] bit 7 =
-Follow Me.
+**Resolution**: on the tested Midea XtremeSave Blue, body[8] bit 7 = Follow
+Me. Other device types or firmware variants were not tested.
 
 ### OQ-17: localBodySense at body[9] bit 7 (Unknown → Not Observed)
 
-community protocol research claims R/T 0xC0 `body[9] bit 7 = localBodySense` (unit's
+`serial_protocol.md` §3.2 lists R/T 0xC0 `body[9] bit 7 = localBodySense` (unit's
 own body-sense active). This was not specifically tested but R/T 0xC0 body[9]
 was consistently 0x00 in Session 7 captures regardless of Follow Me state. May
 require a unit with built-in occupancy/body-sense detection to observe.
@@ -494,7 +613,7 @@ require a unit with built-in occupancy/body-sense detection to observe.
 
 | Finding | Sessions | Confidence |
 |---------|----------|------------|
-| R/T 0x40 Follow Me flag: `body[8]` bit 7 (busadapter → display) | 3, 4, 5, 6, 7, 8 | **Confirmed** |
+| R/T 0x40 Follow Me flag: `body[8]` bit 7 (busadapter → display) | 3, 4, 5, 7, 8 | **Confirmed** |
 | R/T 0xC0 Follow Me readback: `body[8]` bit 7 (display → busadapter) | 7, 8 | **Confirmed** |
 | R/T 0x41 Follow Me temp: `body[4]=0x01, body[5]=T*2+50` (busadapter → display) | 4, 5, 7, 8 | **Confirmed** |
 | R/T 0x41 uses standard format (`body[1]=0x81`), not extended (`body[1]=0x21`) | 4, 5, 7, 8 | **Confirmed** |
@@ -503,10 +622,13 @@ require a unit with built-in occupancy/body-sense detection to observe.
 | R/T 0x40 Set is event-driven, not continuous (busadapter → display) | 4, 7 | **Confirmed** |
 | R/T 0x40 Set carries setpoint, not Follow Me temperature | 7 | **Confirmed** |
 | R/T 0xC0 response repeats every ~5.5s (display → busadapter, idle cycle) | 4, 7 | **Confirmed** |
-| R/T 0x41 optCmd=0x01 continues after FM disable (stale temp, operator actions only) | 7 | **Observed** |
-| Wi-Fi UART: only heartbeats, no active polling (dongle not app-connected) | 4, 5, 8 | **Observed** |
+| R/T 0x41 FM temperature is sent as a pair (1.16 s apart, only the second answered) after 64 of 71 flagged 0x40 Sets and after periodic controller reports; FM stays active across gaps of up to 143 s | 3, 4, 5, 7, 10, 12 | **Confirmed** |
+| No R/T 0x41 FM temperature after a 0x40 Set that cleared the flag | 3, 4, 5, 7, 10, 12 | **Confirmed** |
+| 0x40 Set with the flag cleared: 0xC0 `body[11]` back on the thermistor within 1.1 s in 5 of 6 cases | 7, 10 | **Confirmed** |
+| 0xC0 directly after a mode-change Set or a first-enable Set reports bit 7 = 0 until the temperature frames follow; same on CN3 in Session 1 | 1, 4, 7, 10, 12 | **Hypothesis** |
+| CN3 UART: no Follow Me temperature frame in any session; ordinary 0x41 queries present | 1–15 | **Observed** |
 | XYE→R/T relay delay: ~0.8-0.9s (one R/T cycle) | 7 | **Observed** |
-| R/T in-flight frames carry stale state when XYE event arrives mid-cycle | 7 | **Observed** |
+| A R/T 0x40 Set sent just before a XYE event still carries the previous flag | 7 | **Observed** |
 | ~~No R/T 0x41 optCmd=0x01 on R/T bus~~ | — | **Corrected** (searched for wrong format) |
 
 ---
@@ -540,13 +662,13 @@ KJR-120M                    busadapter                       AC display board
         |                        |    body[8]=0x00 (FM=NO)       |
         |                        |    body[11] → own thermistor  |
         |                        |                               |
-        |  (FM disabled, idle)   |--- R/T 0x41 Query (0xAA) ---->|  body[4]=0x00 (no FM temp)
+        |  (FM disabled)         |--- R/T 0x41 Query (0xAA) ---->|  body[4]=0x00 (no FM temp)
         |                        |    normal idle cycle           |
-        |                        |                               |
-        |  (FM disabled,         |--- R/T 0x41 Query (0xAA) ---->|  body[4]=0x01, body[5]=stale temp
-        |   operator action      |    (stale last-known temp,    |
-        |   triggers C6 STOP)    |     only during actions)      |
 ```
+
+While Follow Me is active, the 0x41 with `body[4]=0x01` is not sent in every
+cycle: it follows nearly every flagged 0x40 Set as a pair and otherwise appears
+only occasionally (§3.5). The idle cycle in between uses `body[4]=0x00`.
 
 Note: The R/T bus is asynchronous relative to XYE. The busadapter relays each
 XYE C6 event on the next R/T polling slot (~0.8-0.9s delay). In-flight R/T
@@ -569,8 +691,7 @@ wired controller or busadapter.
 The serial protocol documentation (serial_protocol.md §3.1.4.6) describes a
 UART Follow Me temperature push using the **extended 0x41 query** format
 (`body[1]=0x21`, 24-byte frame, `body[4]=0x01, body[5]=T*2+50`). This is the
-expected Wi-Fi app path. Source: community protocol research (see
-community protocol research).
+form documented for the Wi-Fi path in community protocol research.
 
 Comparison with the R/T variant we captured:
 
@@ -584,6 +705,14 @@ Comparison with the R/T variant we captured:
 | Response | 0xC0 status | 0xC1 extended state |
 
 The payload encoding is the same — only the frame format and expected response
-differ. We have not captured the UART extended variant because the Wi-Fi dongle
-was never actively polling in our sessions (only heartbeats). A session with
-the dongle paired to an active app would be needed to observe it.
+differ. We have not captured the UART extended variant: Follow Me was driven
+from the wall controller in every session, never from the app (§5.4).
+
+No capture session contains a Follow Me temperature frame on the CN3 UART in
+either form; all 146 frames in Sessions 1–15 are on the R/T channel. Separately from these
+captures, the `blaueis-libmidea` gateway sends the standard-query form
+(`body[1]=0x81`, `body[4]=0x01`) on CN3 together with the 0x40 flag, and the
+unit accepts it; see that project's documentation. Whether this unit accepts
+the `0x21` form on CN3 has not been tested. The query sweep in Session 14
+used a different byte layout (`body[3]=0x00`) and did not include
+optCommand 0x01, so it does not answer that question.

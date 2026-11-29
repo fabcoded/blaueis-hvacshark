@@ -52,7 +52,11 @@ throughout this document, but it is **not** ground truth: the adapter board is a
 translation layer and may introduce its own behaviors.
 
 Own dongle captures (Sessions 1–2) are direct XYE RS-485 sniffs of the KJR-120X
-controller talking to the indoor unit via MFB-C — no adapter board in the path.
+controller talking to the MFB-C adapter board — the tap is on the XYE bus in
+front of the board. MFB-C and MFB-X are the same PCB with partly different
+components; either one, not both, connects to the R/T pin of the indoor unit's
+display board. Their firmware may differ; the R/T side was captured with the
+MFB-X only.
 
 ### 1.3 Confidence Labels
 
